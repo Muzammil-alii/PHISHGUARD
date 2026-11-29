@@ -1,0 +1,124 @@
+<!DOCTYPE html>
+<html lang="en"><head><meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>PhishGuard – Phishing Email Detector</title>
+<style>
+:root{--bg:#f6f7fb;--card:#fff;--tx:#14171f;--mu:#5b6270;--bd:#e1e4ec;--ac:#3b5bdb;--ok:#2b8a3e;--wn:#e8590c;--bad:#c92a2a}
+@media (prefers-color-scheme:dark){:root{--bg:#0f1220;--card:#181c2e;--tx:#eceef6;--mu:#9aa1b5;--bd:#2a2f45;--ac:#7c96ff;--ok:#51cf66;--wn:#ff922b;--bad:#ff6b6b}}
+*{box-sizing:border-box}body{margin:0;background:var(--bg);color:var(--tx);font:15px/1.5 system-ui,-apple-system,"Segoe UI",sans-serif}
+main{max-width:920px;margin:0 auto;padding:20px 16px 40px}h1{font-size:24px;margin:0}p.sub{color:var(--mu);margin:4px 0 18px}
+.grid{display:grid;grid-template-columns:1fr 1fr;gap:14px}@media(max-width:720px){.grid{grid-template-columns:1fr}}
+.card{background:var(--card);border:1px solid var(--bd);border-radius:12px;padding:16px}
+label{display:block;font-size:12px;color:var(--mu);margin:8px 0 3px}input,textarea{width:100%;padding:9px;border:1px solid var(--bd);border-radius:8px;background:var(--bg);color:var(--tx);font:inherit}
+textarea{min-height:170px;resize:vertical}button{font:inherit;padding:8px 13px;border-radius:8px;border:1px solid var(--bd);background:var(--card);color:var(--tx);cursor:pointer}
+button.p{background:var(--ac);border-color:var(--ac);color:#fff}.row{display:flex;gap:8px;flex-wrap:wrap;margin-top:10px}
+.v{font-size:22px;font-weight:700}.meter{height:10px;background:var(--bd);border-radius:6px;overflow:hidden;margin:8px 0}.meter i{display:block;height:100%}
+ul{padding-left:18px;margin:6px 0}li{margin:4px 0}.tag{font-size:11px;padding:2px 8px;border-radius:10px;border:1px solid var(--bd);color:var(--mu)}
+table{width:100%;border-collapse:collapse;font-size:14px}td,th{padding:6px;border-bottom:1px solid var(--bd);text-align:left}.mu{color:var(--mu);font-size:13px}
+</style></head><body><main>
+<h1>🛡️ PhishGuard</h1>
+<p class="sub">Paste an email. Get a verdict: genuine or phishing. Powered by Flagsmith feature flags + an A/B experiment. Your email never leaves your browser.</p>
+<div class="grid">
+<section class="card"><b>1 · Email</b>
+<label>From</label><input id="from" placeholder='"PayPal Support" <help@paypa1-secure.xyz>'>
+<label>Subject</label><input id="subj">
+<label>Body (links, attachment names, headers like spf=fail)</label><textarea id="body"></textarea>
+<div class="row"><button class="p" id="go">Analyze</button><button id="s1">Sample: phishing</button><button id="s2">Sample: genuine</button></div></section>
+<section class="card" id="res"><b>2 · Verdict</b><p class="mu">Run an analysis to see the result.</p></section></div>
+<section class="card" style="margin-top:14px"><b>3 · Experiment (Flagsmith)</b>
+<p class="mu">Flag <code>result_layout</code>: <b>A</b> = verdict only, <b>B</b> = verdict + red-flag explanation. Metric: <code>report_clicked</code>. Your variant: <b id="myv">–</b> <span class="tag" id="src">loading…</span></p>
+<div class="row"><button id="sim">Simulate 400 users (local preview)</button><button id="rst">Reset local data</button></div>
+<table style="margin-top:10px"><tr><th>Variant</th><th>Users</th><th>Reports</th><th>Rate</th><th>Win probability</th></tr><tbody id="tb"></tbody></table>
+<p class="mu">The table above is a local preview. Official results are on the Flagsmith experiment page.</p></section>
+</main>
+<script type="module">
+const ENV_ID="di4ERqb64QyYxUXerjkPoM";   // client-side Environment ID (safe to be public)
+const FLAG_KEY="result_layout";
+const $=i=>document.getElementById(i);
+const uid=(()=>{try{let u=localStorage.getItem("pg_uid");if(!u){u="u"+Math.random().toString(36).slice(2,10);localStorage.setItem("pg_uid",u)}return u}catch(e){return "u"+Math.random().toString(36).slice(2,10)}})();
+let flagsmith=null,expFlag=null,variant="A",T=50;
+
+// ---------- Detector ----------
+const URG=/urgent|immediately|within 24|suspend|verify your|confirm your|locked|unusual activity|act now|final notice|expires/i;
+const CRED=/password|login|sign in|ssn|otp|card number|cvv|bank details|account number/i;
+const BRANDS=["paypal","amazon","google","microsoft","apple","netflix","hdfc","sbi","icici","paytm","facebook","instagram"];
+const TLD=/\.(xyz|top|click|work|zip|tk|ml|ga|cf|gq|rest|support)\b/i;
+function analyze(from,subj,body){
+ const fl=[];let s=0;const add=(n,t)=>{s+=n;fl.push(t)};
+ const dm=(from.match(/@([a-z0-9.-]+)/i)||[])[1]||"";const disp=from.replace(/<.*>/,"").toLowerCase();
+ for(const b of BRANDS){if(disp.includes(b)&&dm&&!dm.toLowerCase().includes(b+".")&&!dm.toLowerCase().endsWith(b+".com"))add(30,"Display name says “"+b+"” but sender domain is "+dm)}
+ if(dm&&BRANDS.some(b=>dm.replace(/1/g,"l").replace(/0/g,"o").toLowerCase().includes(b))&&/[0-9]/.test(dm))add(25,"Sender domain looks like a lookalike (digits swapped for letters)");
+ if(TLD.test(dm))add(15,"Sender uses a suspicious domain ending ("+dm+")");
+ const txt=subj+" "+body;
+ if(URG.test(txt))add(15,"Urgent or threatening language pushes you to act fast");
+ if(CRED.test(txt))add(15,"Asks for credentials, OTP or financial details");
+ const urls=txt.match(/https?:\/\/[^\s)>"]+/gi)||[];
+ if(urls.some(u=>/https?:\/\/\d+\.\d+\.\d+\.\d+/.test(u)))add(25,"Link points to a raw IP address");
+ if(urls.some(u=>/bit\.ly|tinyurl|t\.co|goo\.gl|cutt\.ly|is\.gd/i.test(u)))add(15,"Link is hidden behind a URL shortener");
+ if(urls.some(u=>/^http:\/\//i.test(u)))add(8,"Link is not using HTTPS");
+ if(urls.some(u=>{try{return TLD.test(new URL(u).hostname)}catch(e){return false}}))add(15,"Link goes to a suspicious domain ending");
+ if(/xn--/.test(txt))add(15,"Contains punycode (look-alike character) domain");
+ if(/\.(zip|exe|scr|js|html|iso|docm)\b/i.test(txt))add(20,"Mentions a risky attachment type");
+ if(/spf=(fail|softfail)|dkim=fail|dmarc=fail/i.test(txt))add(25,"Email authentication (SPF/DKIM/DMARC) failed");
+ if(/^(dear (customer|user|member|client)|hello user)/im.test(body))add(8,"Generic greeting instead of your name");
+ if(/won|lottery|prize|gift card|inheritance|crypto giveaway/i.test(txt))add(15,"Too-good-to-be-true reward language");
+ s=Math.min(100,s);
+ return{s,fl,verdict:s>=T?"Phishing":s>=T/2?"Suspicious":"Likely genuine"};
+}
+
+// ---------- UI ----------
+const S1={f:'"PayPal Support" <help@paypa1-secure.xyz>',s:"URGENT: Your account will be suspended",b:"Dear customer,\nWe detected unusual activity. Verify your password within 24 hours or your account is locked.\nhttp://192.168.4.12/paypal/login\nspf=fail"};
+const S2={f:'"Priya Sharma" <priya@acme-corp.com>',s:"Notes from Tuesday’s standup",b:"Hi Muzammil,\nSharing the notes from today’s standup. Doc: https://docs.acme-corp.com/standup\nThanks,\nPriya\nspf=pass dkim=pass"};
+const fill=x=>{$("from").value=x.f;$("subj").value=x.s;$("body").value=x.b};
+const esc=t=>t.replace(/[&<>]/g,c=>({"&":"&amp;","<":"&lt;",">":"&gt;"}[c]));
+function track(ev){try{if(flagsmith)flagsmith.trackEvent(ev)}catch(e){console.warn("track failed",e)}}
+function exposure(){try{if(flagsmith&&expFlag&&expFlag.experiment&&expFlag.experiment.inExperiment)flagsmith.trackExposureEvent(FLAG_KEY,{value:expFlag.variant})}catch(e){console.warn("exposure failed",e)}}
+
+let D={A:{n:0,c:0},B:{n:0,c:0}};try{D=JSON.parse(localStorage.getItem("pg_d"))||D}catch(e){}
+const save=()=>{try{localStorage.setItem("pg_d",JSON.stringify(D))}catch(e){}};
+function rec(v,conv,exposed){if(exposed)D[v].n++;if(conv)D[v].c++;save();draw()}
+function randn(){return Math.sqrt(-2*Math.log(1-Math.random()))*Math.cos(2*Math.PI*Math.random())}
+function gam(k){const d=k-1/3,c=1/Math.sqrt(9*d);for(;;){let x,v;do{x=randn();v=1+c*x}while(v<=0);v=v*v*v;const u=Math.random();if(Math.log(u)<.5*x*x+d-d*v+d*Math.log(v))return d*v}}
+function beta(a,b){const x=gam(a),y=gam(b);return x/(x+y)}
+function winProb(){let w=0;const N=3000;for(let i=0;i<N;i++){if(beta(1+D.B.c,1+D.B.n-D.B.c)>beta(1+D.A.c,1+D.A.n-D.A.c))w++}return w/N}
+function draw(){const p=D.A.n+D.B.n>0?winProb():.5;
+ $("tb").innerHTML=["A","B"].map(v=>{const d=D[v],w=v==="B"?p:1-p;return"<tr><td>"+v+"</td><td>"+d.n+"</td><td>"+d.c+"</td><td>"+(d.n?(100*d.c/d.n).toFixed(1)+"%":"–")+"</td><td>"+(100*w).toFixed(0)+"%</td></tr>"}).join("")}
+
+$("s1").onclick=()=>fill(S1);$("s2").onclick=()=>fill(S2);
+$("go").onclick=()=>{
+ const r=analyze($("from").value,$("subj").value,$("body").value);
+ const col=r.s>=T?"var(--bad)":r.s>=T/2?"var(--wn)":"var(--ok)";
+ let h='<b>2 · Verdict</b><div class="v" style="color:'+col+'">'+r.verdict+' · risk '+r.s+'/100</div><div class="meter"><i style="width:'+r.s+'%;background:'+col+'"></i></div>';
+ if(variant==="B"){h+=r.fl.length?'<b>Why:</b><ul>'+r.fl.map(x=>"<li>"+esc(x)+"</li>").join("")+"</ul>":'<p class="mu">No red flags found.</p>'}
+ else h+='<p class="mu">Verdict only (layout A).</p>';
+ if(r.s>=T/2)h+='<div class="row"><button class="p" id="rep">Report as phishing</button><button id="ign">Ignore</button></div>';
+ $("res").innerHTML=h;
+ const rep=$("rep");
+ if(rep)rep.onclick=()=>{track("report_clicked");rec(variant,true,false);rep.textContent="Reported ✓";rep.disabled=true};
+ exposure();rec(variant,false,true);
+};
+$("sim").onclick=()=>{for(let i=0;i<400;i++){const v=Math.random()<.5?"A":"B";D[v].n++;if(Math.random()<(v==="A"?.34:.47))D[v].c++}save();draw()};
+$("rst").onclick=()=>{D={A:{n:0,c:0},B:{n:0,c:0}};save();draw()};
+fill(S1);draw();$("myv").textContent=variant;
+
+// ---------- Flagsmith (loads AFTER the UI works; any failure falls back safely) ----------
+(async()=>{
+ let src="local fallback";
+ try{
+  const mod=await import("https://esm.sh/@flagsmith/flagsmith@12.4.0");
+  flagsmith=mod.default||mod.flagsmith||mod;
+  await flagsmith.init({environmentID:ENV_ID,enableEvents:true});
+  await flagsmith.identify(uid);
+  expFlag=flagsmith.getAllFlags()[FLAG_KEY];
+  const v=String(flagsmith.getValue(FLAG_KEY)||"").toUpperCase();
+  if(v==="A"||v==="B"){variant=v;src="Flagsmith"}else{src="local fallback (flag value empty)"}
+  const t=Number(flagsmith.getValue("risk_threshold"));if(t>0)T=t;
+ }catch(e){
+  console.warn("Flagsmith failed",e);
+  src="local fallback ("+String((e&&e.message)||e).slice(0,60)+")";
+ }
+ if(src!=="Flagsmith"){let h=0;for(const c of uid)h=(h*31+c.charCodeAt(0))>>>0;variant=h%2?"B":"A"}
+ $("myv").textContent=variant;$("src").textContent=src;
+})();
+addEventListener("pagehide",()=>{try{if(flagsmith)flagsmith.flushEvents()}catch(e){}});
+</script></body></html>
